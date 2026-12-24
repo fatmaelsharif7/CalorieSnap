@@ -2,14 +2,13 @@ import os
 import time
 import hashlib
 import streamlit as st
-import pandas as pd
 from PIL import Image
 from pydantic import BaseModel, Field
 from typing import List
 from google import genai
 from google.genai import types
 
-# 1. إعدادات الصفحة (Wide Layout لاستغلال الشاشة كلها)
+# 1. Page Configuration (Wide Layout)
 st.set_page_config(
     page_title="CalorieSnap | AI Nutrition",
     page_icon="📸",
@@ -17,23 +16,24 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# 2. تهيئة الكاش في Session State لضمان ثبات النتائج وتوفير الـ API Quota
+# 2. Initialize Session State (Cache & Dynamic Ingredient Rows)
 if "analysis_cache" not in st.session_state:
     st.session_state["analysis_cache"] = {}
+if "ingredient_rows" not in st.session_state:
+    st.session_state["ingredient_rows"] = [{"name": "", "weight": 100}]
 
-# 3. تصميم Frontend مع خلفية صورة أكل معمولة Blur وتنسيق RTL
+# 3. Custom CSS (Glassmorphism + LTR + Blurred Food Backdrop)
 st.markdown("""
     <style>
-    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
     html, body, [class*="css"] {
-        font-family: 'Cairo', sans-serif !important;
+        font-family: 'Inter', sans-serif !important;
     }
 
-    /* خلفية صورة أكل + طبقة Blur غامقة عشان الكلام يكون واضح */
     .stApp {
-        direction: rtl;
-        text-align: right;
+        direction: ltr;
+        text-align: left;
         background: transparent;
         color: #f8fafc;
     }
@@ -42,7 +42,7 @@ st.markdown("""
         position: fixed;
         inset: 0;
         background-image:
-            linear-gradient(rgba(15, 17, 26, 0.72), rgba(15, 17, 26, 0.80)),
+            linear-gradient(rgba(15, 17, 26, 0.72), rgba(15, 17, 26, 0.82)),
             url("https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=1920&q=80");
         background-size: cover;
         background-position: center;
@@ -51,7 +51,7 @@ st.markdown("""
         z-index: -1;
     }
 
-    /* إخفاء الهيدر والفوتر الافتراضي */
+    /* Hide default Streamlit chrome */
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     header {visibility: hidden;}
@@ -62,7 +62,7 @@ st.markdown("""
         max-width: 1380px;
     }
 
-    /* الهيدر العلوي */
+    /* Top Header */
     .top-header {
         display: flex;
         align-items: center;
@@ -93,20 +93,103 @@ st.markdown("""
     }
     .header-tagline {
         color: #f5d0fe;
-        font-weight: 600;
+        font-weight: 500;
         font-size: 0.95rem;
-        direction: ltr;
     }
 
-    /* زرار الحساب */
+    /* ===== Input Styling ===== */
+    [data-testid="stRadio"] > label,
+    [data-testid="stNumberInput"] > label {
+        color: #f5d0fe !important;
+        font-weight: 600 !important;
+        font-size: 0.95rem !important;
+        margin-bottom: 8px !important;
+    }
+
+    /* Glass Radio Pills */
+    [data-testid="stRadio"] [role="radiogroup"] {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-top: 4px;
+    }
+    [data-testid="stRadio"] [role="radiogroup"] label {
+        background: rgba(255, 255, 255, 0.05) !important;
+        border: 1px solid rgba(245, 208, 254, 0.22) !important;
+        border-radius: 12px !important;
+        padding: 8px 16px !important;
+        cursor: pointer !important;
+        transition: all 0.2s ease !important;
+        backdrop-filter: blur(8px) !important;
+    }
+    [data-testid="stRadio"] [role="radiogroup"] label:hover {
+        background: rgba(192, 132, 252, 0.14) !important;
+        border-color: rgba(244, 114, 182, 0.5) !important;
+    }
+    [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {
+        background: linear-gradient(90deg, rgba(192, 132, 252, 0.26), rgba(244, 114, 182, 0.24)) !important;
+        border: 1px solid rgba(244, 114, 182, 0.65) !important;
+        box-shadow: 0 4px 14px rgba(192, 132, 252, 0.2) !important;
+    }
+
+    /* Text Input (Ingredient Name) */
+    [data-testid="stTextInput"] input {
+        background: rgba(20, 22, 34, 0.55) !important;
+        border: 1px solid rgba(245, 208, 254, 0.26) !important;
+        border-radius: 14px !important;
+        color: #ffffff !important;
+        font-weight: 500 !important;
+        padding: 10px 14px !important;
+        backdrop-filter: blur(10px) !important;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+    }
+    [data-testid="stTextInput"] input:focus {
+        border-color: rgba(244, 114, 182, 0.75) !important;
+        box-shadow: 0 0 0 2px rgba(244, 114, 182, 0.18) !important;
+    }
+
+    /* Number Input (Weight) */
+    [data-testid="stNumberInputContainer"] {
+        background: rgba(20, 22, 34, 0.55) !important;
+        border: 1px solid rgba(245, 208, 254, 0.26) !important;
+        border-radius: 14px !important;
+        overflow: hidden !important;
+        backdrop-filter: blur(10px) !important;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+    }
+    [data-testid="stNumberInputContainer"]:focus-within {
+        border-color: rgba(244, 114, 182, 0.75) !important;
+        box-shadow: 0 0 0 2px rgba(244, 114, 182, 0.18) !important;
+    }
+    [data-testid="stNumberInput"] input {
+        background: transparent !important;
+        color: #ffffff !important;
+        font-weight: 700 !important;
+        font-size: 1.02rem !important;
+        text-align: center !important;
+    }
+    [data-testid="stNumberInputStepDown"],
+    [data-testid="stNumberInputStepUp"] {
+        background: rgba(255, 255, 255, 0.06) !important;
+        color: #f5d0fe !important;
+        border: none !important;
+        transition: background 0.2s ease !important;
+    }
+    [data-testid="stNumberInputStepDown"]:hover,
+    [data-testid="stNumberInputStepUp"]:hover {
+        background: rgba(244, 114, 182, 0.25) !important;
+        color: #ffffff !important;
+    }
+
+    /* Primary Button */
     div.stButton > button {
         background: linear-gradient(90deg, #c084fc, #f472b6) !important;
         color: #ffffff !important;
         border: none !important;
         border-radius: 14px !important;
         padding: 12px 20px !important;
-        font-size: 1.05rem !important;
-        font-weight: 800 !important;
+        font-size: 1rem !important;
+        font-weight: 700 !important;
         transition: all 0.25s ease !important;
         box-shadow: 0 8px 20px rgba(192, 132, 252, 0.3) !important;
     }
@@ -115,17 +198,17 @@ st.markdown("""
         box-shadow: 0 12px 26px rgba(244, 114, 182, 0.45) !important;
     }
 
-    /* إخفاء الليبل اللي فوق مربع الرفع */
+    /* Hide uploader label */
     [data-testid="stFileUploader"] label {
         display: none !important;
     }
 
-    /* تحويل مربع الرفع لنفس الديزاين المنقط الشفاف بالظبط */
+    /* Custom Dashed Dropzone */
     [data-testid="stFileUploaderDropzone"] {
         background: rgba(255, 255, 255, 0.04) !important;
         border: 2px dashed rgba(245, 208, 254, 0.35) !important;
         border-radius: 16px !important;
-        min-height: 220px !important;
+        min-height: 240px !important;
         padding: 40px 20px !important;
         display: flex !important;
         flex-direction: column !important;
@@ -141,16 +224,12 @@ st.markdown("""
         background: rgba(255, 255, 255, 0.08) !important;
         border-color: rgba(244, 114, 182, 0.7) !important;
     }
-
-    /* إخفاء كل المحتوى الافتراضي بتاع Streamlit جوه المربع */
     [data-testid="stFileUploaderDropzone"] > div,
     [data-testid="stFileUploaderDropzone"] > span,
     [data-testid="stFileUploaderDropzone"] svg,
     [data-testid="stFileUploaderDropzoneInstructions"] {
         display: none !important;
     }
-
-    /* أيقونة الطبق والنص في النص بالظبط */
     [data-testid="stFileUploaderDropzone"]::before {
         content: "🍽️" !important;
         font-size: 2.8rem !important;
@@ -159,17 +238,15 @@ st.markdown("""
         display: block !important;
     }
     [data-testid="stFileUploaderDropzone"]::after {
-        content: "اضغطي هنا أو اسحبي صورة الأكل\AJPG · JPEG · PNG" !important;
+        content: "Click or drag & drop a meal photo\AJPG · JPEG · PNG" !important;
         white-space: pre-wrap !important;
         color: #f8fafc !important;
-        font-family: 'Cairo', sans-serif !important;
-        font-size: 1.05rem !important;
-        font-weight: 700 !important;
-        line-height: 1.9 !important;
+        font-family: 'Inter', sans-serif !important;
+        font-size: 1rem !important;
+        font-weight: 600 !important;
+        line-height: 1.8 !important;
         display: block !important;
     }
-
-    /* زرار Browse شفاف ومغطي المربع كله عشان الضغط في أي مكان يفتح الملفات */
     [data-testid="stFileUploaderDropzone"] button {
         position: absolute !important;
         inset: 0 !important;
@@ -181,7 +258,7 @@ st.markdown("""
         display: block !important;
     }
 
-    /* اسم الوجبة - متناسق مع ألوان الباستيل بينك واللافندر */
+    /* Meal Banner */
     .meal-banner {
         background: linear-gradient(90deg, rgba(192, 132, 252, 0.20), rgba(244, 114, 182, 0.20));
         border: 1px solid rgba(245, 208, 254, 0.35);
@@ -198,7 +275,7 @@ st.markdown("""
         font-size: 1.25rem;
     }
 
-    /* كروت الماكروز */
+    /* Macro Cards */
     .macro-grid {
         display: grid;
         grid-template-columns: repeat(4, 1fr);
@@ -231,11 +308,62 @@ st.markdown("""
         font-size: 1.3rem;
         font-weight: 800;
         color: #ffffff;
-        direction: ltr;
         display: inline-block;
     }
 
-    /* إطار الصورة */
+    /* Custom Glass Results Table */
+    .results-table-wrap {
+        background: rgba(20, 22, 34, 0.56);
+        border: 1px solid rgba(245, 208, 254, 0.22);
+        border-radius: 16px;
+        overflow: hidden;
+        backdrop-filter: blur(12px);
+        margin-top: 12px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+    }
+    .results-table {
+        width: 100%;
+        border-collapse: collapse;
+        direction: ltr;
+        font-size: 0.94rem;
+    }
+    .results-table thead {
+        background: linear-gradient(90deg, rgba(192, 132, 252, 0.22), rgba(244, 114, 182, 0.18));
+    }
+    .results-table th {
+        padding: 12px 14px;
+        color: #f5d0fe;
+        font-weight: 700;
+        text-align: center;
+        border-bottom: 1px solid rgba(245, 208, 254, 0.18);
+        white-space: nowrap;
+    }
+    .results-table th:first-child,
+    .results-table td:first-child {
+        text-align: left;
+    }
+    .results-table td {
+        padding: 12px 14px;
+        color: #f1f5f9;
+        text-align: center;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .results-table tbody tr:last-child td {
+        border-bottom: none;
+    }
+    .results-table tbody tr {
+        transition: background 0.18s ease;
+    }
+    .results-table tbody tr:hover {
+        background: rgba(245, 208, 254, 0.08);
+    }
+    .col-name { font-weight: 600; color: #ffffff; }
+    .col-cal { color: #f9a8d4; font-weight: 700; }
+    .col-pro { color: #ddd6fe; font-weight: 600; }
+    .col-carb { color: #bae6fd; font-weight: 600; }
+    .col-fat { color: #fde68a; font-weight: 600; }
+
+    /* Image Frame */
     div[data-testid="stImage"] img {
         border-radius: 16px;
         border: 1px solid rgba(255, 255, 255, 0.16);
@@ -244,45 +372,45 @@ st.markdown("""
         width: 100%;
     }
 
-    /* مربع الملاحظات */
+    /* Notes Box */
     .notes-box {
         background: rgba(196, 181, 253, 0.14);
-        border-right: 4px solid #c4b5fd;
+        border-left: 4px solid #c4b5fd;
         border-radius: 12px;
         padding: 12px 16px;
         margin-top: 12px;
         color: #f3e8ff;
-        font-size: 0.95rem;
+        font-size: 0.94rem;
     }
     </style>
 """, unsafe_allow_html=True)
 
-# 4. تعريف الـ Schema باستخدام Pydantic
+# 4. Pydantic Schema Definition
 class FoodComponent(BaseModel):
-    name: str = Field(description="اسم المكون بالعربي")
-    estimated_weight_grams: float = Field(description="الوزن التقديري أو المحدد للمكون بالجرام")
-    calories: float = Field(description="السعرات الحرارية للمكون")
-    protein_g: float = Field(description="البروتين بالجرام")
-    carbs_g: float = Field(description="الكربوهيدرات بالجرام")
-    fat_g: float = Field(description="الدهون بالجرام")
+    name: str = Field(description="Ingredient name in English")
+    estimated_weight_grams: float = Field(description="Estimated or specified weight of the ingredient in grams")
+    calories: float = Field(description="Calories for this ingredient")
+    protein_g: float = Field(description="Protein in grams")
+    carbs_g: float = Field(description="Carbohydrates in grams")
+    fat_g: float = Field(description="Fat in grams")
 
 class MealAnalysis(BaseModel):
-    meal_name: str = Field(description="الاسم العام للوجبة")
-    components: List[FoodComponent] = Field(description="قائمة المكونات")
-    total_calories: float = Field(description="إجمالي السعرات الحرارية للوجبة")
-    notes: str = Field(description="ملاحظات سريعة عن الوجبة أو طريقة الطهي (مثلا مقلي ولا مشوي)")
+    meal_name: str = Field(description="General name of the meal in English")
+    components: List[FoodComponent] = Field(description="List of detected or specified ingredients")
+    total_calories: float = Field(description="Total calories for the meal")
+    notes: str = Field(description="Brief nutrition or cooking method notes (e.g., fried, grilled, oil/sauce)")
 
-# 5. دالة لعمل بصمة (SHA-256 Hash) للصورة + المدخلات
+# 5. SHA-256 Cache Key Generator
 def make_cache_key(image_bytes: bytes, mode: str, weight_or_ingredients: str) -> str:
     hasher = hashlib.sha256()
     hasher.update(image_bytes)
     hasher.update(f"|{mode}|{weight_or_ingredients}".encode("utf-8"))
     return hasher.hexdigest()
 
-# 6. قراءة الـ API Key تلقائي
+# 6. Load API Key
 api_key = st.secrets["GEMINI_API_KEY"] if "GEMINI_API_KEY" in st.secrets else os.getenv("GEMINI_API_KEY")
 
-# 7. الهيدر العلوي
+# 7. Header
 st.markdown("""
     <div class="top-header">
         <div class="brand-row">
@@ -295,15 +423,14 @@ st.markdown("""
     </div>
 """, unsafe_allow_html=True)
 
-# 8. تقسيم الصفحة لعمودين: يمين (الإدخال + الزرار + النتيجة) | شمال (رفع ومعاينة الصورة فقط)
-col_input, col_output = st.columns([1.2, 1], gap="large")
+# 8. Two-Column Layout: Left (Image Upload & Preview) | Right (Inputs & Results)
+col_output, col_input = st.columns([1, 1.2], gap="large")
 
 with col_output:
-    uploaded_file = st.file_uploader("ارفعي صورة الأكلة (إجباري)", type=["jpg", "jpeg", "png"])
+    uploaded_file = st.file_uploader("Upload a meal photo (required)", type=["jpg", "jpeg", "png"])
     image = Image.open(uploaded_file) if uploaded_file is not None else None
 
     if image is not None:
-        # إخفاء مربع الرفع المنقط عشان الصورة تطلع في مكانه بالظبط
         st.markdown("""
             <style>
             [data-testid="stFileUploaderDropzone"] {
@@ -315,61 +442,77 @@ with col_output:
 
 with col_input:
     mode = st.radio(
-        "طريقة إدخال الأوزان:",
-        ["وزن إجمالي للوجبة", "تحديد المكونات والأوزان"],
+        "Weight Input Mode:",
+        ["Total meal weight", "Custom ingredients & weights"],
         horizontal=True
     )
 
     total_weight = None
-    edited_df = None
 
-    if mode == "وزن إجمالي للوجبة":
+    if mode == "Total meal weight":
         total_weight = st.number_input(
-            "الوزن الإجمالي الصافي للوجبة (بالجرام بدون الطبق):",
+            "Net total meal weight (grams, excluding plate):",
             min_value=1, value=250, step=10
         )
     else:
-        st.caption("اكتبي المكونات وأوزانها بالجرام (دوسي **`+`** تحت الجدول لتزويد صفوف):")
-        empty_ingredients = pd.DataFrame(columns=["المكون", "الوزن (جم)"])
-        edited_df = st.data_editor(
-            empty_ingredients,
-            num_rows="dynamic",
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "المكون": st.column_config.TextColumn("المكون", required=True),
-                "الوزن (جم)": st.column_config.NumberColumn("الوزن (جم)", min_value=1, step=10, required=True),
-            }
-        )
+        st.caption("Enter ingredients and their net weights in grams:")
+        for i, row in enumerate(st.session_state["ingredient_rows"]):
+            c_name, c_weight, c_del = st.columns([2.2, 1.3, 0.45], gap="small")
+            with c_name:
+                st.session_state["ingredient_rows"][i]["name"] = st.text_input(
+                    "Ingredient",
+                    value=row["name"],
+                    placeholder="e.g., French fries, grilled chicken...",
+                    key=f"ing_name_{i}",
+                    label_visibility="collapsed"
+                )
+            with c_weight:
+                st.session_state["ingredient_rows"][i]["weight"] = st.number_input(
+                    "Weight (g)",
+                    min_value=1,
+                    value=int(row["weight"]),
+                    step=10,
+                    key=f"ing_weight_{i}",
+                    label_visibility="collapsed"
+                )
+            with c_del:
+                if len(st.session_state["ingredient_rows"]) > 1:
+                    if st.button("🗑️", key=f"del_ing_{i}", use_container_width=True):
+                        st.session_state["ingredient_rows"].pop(i)
+                        st.rerun()
+
+        if st.button("➕ Add another ingredient", key="add_ing_row"):
+            st.session_state["ingredient_rows"].append({"name": "", "weight": 100})
+            st.rerun()
 
     st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
-    calculate_btn = st.button("✨ احسب السعرات والماكروز", use_container_width=True)
+    calculate_btn = st.button("✨ Analyze Calories & Macros", use_container_width=True)
 
-    # تنفيذ الحساب وعرض النتيجة تحت الزرار في الجنب اليمين
     if calculate_btn:
         if not api_key:
-            st.error("الـ API Key مش متظبط في إعدادات السيرفر (GEMINI_API_KEY).")
+            st.error("API key is not configured on the server (GEMINI_API_KEY).")
         elif image is None:
-            st.error("من فضلك ارفعي صورة الأكلة الأول — الصورة إجبارية!")
+            st.error("Please upload a meal photo first — an image is required!")
         else:
             ingredients_text = ""
             cache_payload = ""
 
-            if mode == "وزن إجمالي للوجبة":
+            if mode == "Total meal weight":
                 cache_payload = str(total_weight)
             else:
-                valid_rows = edited_df.dropna(subset=["المكون", "الوزن (جم)"])
-                valid_rows = valid_rows[valid_rows["المكون"].astype(str).str.strip() != ""]
-                if valid_rows.empty:
-                    st.error("من فضلك اكتبي مكون واحد على الأقل مع وزنه!")
+                valid_rows = [
+                    r for r in st.session_state["ingredient_rows"]
+                    if str(r["name"]).strip() != "" and r["weight"] > 0
+                ]
+                if not valid_rows:
+                    st.error("Please enter at least one ingredient with its weight!")
                     st.stop()
                 ingredients_text = "\n".join(
-                    f"- {row['المكون']}: {row['الوزن (جم)']} جرام"
-                    for _, row in valid_rows.iterrows()
+                    f"- {r['name'].strip()}: {r['weight']} g"
+                    for r in valid_rows
                 )
                 cache_payload = ingredients_text
 
-            # توليد مفتاح الكاش من الصورة والمدخلات
             image_bytes = uploaded_file.getvalue()
             cache_key = make_cache_key(image_bytes, mode, cache_payload)
 
@@ -377,29 +520,30 @@ with col_input:
                 if cache_key in st.session_state["analysis_cache"]:
                     result = st.session_state["analysis_cache"][cache_key]
                 else:
-                    with st.spinner("🔍 جاري تحليل الصورة وحساب السعرات..."):
+                    with st.spinner("🔍 Analyzing meal image and calculating nutrition..."):
                         client = genai.Client(api_key=api_key)
 
-                        if mode == "وزن إجمالي للوجبة":
+                        if mode == "Total meal weight":
                             prompt = f"""
-                            أنت خبير تغذية محترف. حلل صورة الطعام دي، علما بأن الوزن الإجمالي الصافي للوجبة هو {total_weight} جرام (بدون الطبق).
-                            1. تعرف على الوجبة ومكوناتها بدقة (حتى لو أكل مصري أو عربي زي كشري أو محشي أو فول).
-                            2. وزع الوزن الإجمالي ({total_weight} جم) بشكل منطقي على المكونات الظاهرة في الصورة بحيث يساوي مجموع أوزان المكونات {total_weight} جم بالضبط.
-                            3. اعتمد في حساب السعرات والماكروز على القيم الغذائية القياسية من قاعدة بيانات USDA لكل 100 جرام.
-                            4. احسب السعرات والماكروز (بروتين، كارب، دهون) لكل مكون بناءً على وزنه المقدر.
+                            You are a professional nutritionist. Analyze this food photo, given that the net total meal weight is {total_weight} grams (excluding the plate).
+                            1. Identify the dish and its ingredients accurately (including Middle Eastern/Egyptian dishes if present).
+                            2. Distribute the total weight ({total_weight} g) realistically across the visible components so their weights sum to exactly {total_weight} g.
+                            3. Base calories and macronutrients on standard USDA FoodData Central values per 100g.
+                            4. Return all names and notes in English.
+                            5. Calculate calories, protein, carbs, and fat for each component based on its estimated weight.
                             """
                         else:
                             prompt = f"""
-                            أنت خبير تغذية محترف. حلل صورة الطعام دي، علما بأن المستخدم حدد المكونات وأوزانها الصافية كالتالي:
+                            You are a professional nutritionist. Analyze this food photo, given that the user specified these exact net ingredients and weights:
                             {ingredients_text}
 
-                            1. التزم بالأوزان المكتوبة بالضبط لكل مكون في حساباتك.
-                            2. استعن بالصورة لمعرفة طريقة الطهي (مثلاً مقلي، مشوي، بزيت أو بصوص) أو لو في أي تفاصيل إضافية وأضف ده في الملاحظات وفي الحساب.
-                            3. اعتمد في حساب السعرات والماكروز على القيم الغذائية القياسية من قاعدة بيانات USDA لكل 100 جرام.
-                            4. احسب السعرات والماكروز (بروتين، كارب، دهون) لكل مكون.
+                            1. Strictly adhere to the provided weights for each ingredient.
+                            2. Use the image to identify the cooking method (e.g., fried, grilled, oil/sauce) and mention relevant details in the notes and calculations.
+                            3. Base calories and macronutrients on standard USDA FoodData Central values per 100g.
+                            4. Return all names and notes in English.
+                            5. Calculate calories, protein, carbs, and fat for each component.
                             """
 
-                        # Auto-Retry تلقائي في حالة خطأ 503 + temperature=0.0 للثبات
                         response = None
                         max_retries = 3
                         for attempt in range(max_retries):
@@ -421,10 +565,9 @@ with col_input:
                                 raise err
 
                         result = MealAnalysis.model_validate_json(response.text)
-                        # حفظ النتيجة في الكاش
                         st.session_state["analysis_cache"][cache_key] = result
 
-                # حساب الإجماليات برمجيًا في بايثون لضمان دقة الجمع وتطابقه مع الجدول
+                # Compute exact totals in Python to match the table
                 total_calories = sum(item.calories for item in result.components)
                 total_protein = sum(item.protein_g for item in result.components)
                 total_carbs = sum(item.carbs_g for item in result.components)
@@ -432,46 +575,53 @@ with col_input:
 
                 st.markdown(f"""
                     <div class="meal-banner">
-                        <h3>🍽️ الوجبة: {result.meal_name}</h3>
+                        <h3>🍽️ Meal: {result.meal_name}</h3>
                     </div>
                     <div class="macro-grid">
                         <div class="macro-card m-cal">
-                            <div class="macro-label">🔥 السعرات</div>
+                            <div class="macro-label">🔥 Calories</div>
                             <div class="macro-value">{total_calories:.0f} kcal</div>
                         </div>
                         <div class="macro-card m-pro">
-                            <div class="macro-label">💪 بروتين</div>
+                            <div class="macro-label">💪 Protein</div>
                             <div class="macro-value">{total_protein:.1f} g</div>
                         </div>
                         <div class="macro-card m-carb">
-                            <div class="macro-label">🌾 كارب</div>
+                            <div class="macro-label">🌾 Carbs</div>
                             <div class="macro-value">{total_carbs:.1f} g</div>
                         </div>
                         <div class="macro-card m-fat">
-                            <div class="macro-label">🥑 دهون</div>
+                            <div class="macro-label">🥑 Fat</div>
                             <div class="macro-value">{total_fat:.1f} g</div>
                         </div>
                     </div>
                 """, unsafe_allow_html=True)
 
-                df = pd.DataFrame([
-                    {
-                        "المكون": item.name,
-                        "الوزن (جم)": round(item.estimated_weight_grams),
-                        "السعرات (kcal)": round(item.calories),
-                        "بروتين (جم)": round(item.protein_g, 1),
-                        "كارب (جم)": round(item.carbs_g, 1),
-                        "دهون (جم)": round(item.fat_g, 1),
-                    }
+                # Build HTML table without leading indentation so Markdown renders it cleanly
+                rows_html = "".join(
+                    f'<tr><td class="col-name">{item.name}</td><td>{round(item.estimated_weight_grams)} g</td><td class="col-cal">{round(item.calories)}</td><td class="col-pro">{round(item.protein_g, 1)} g</td><td class="col-carb">{round(item.carbs_g, 1)} g</td><td class="col-fat">{round(item.fat_g, 1)} g</td></tr>'
                     for item in result.components
-                ])
-                st.dataframe(df, use_container_width=True, hide_index=True)
+                )
 
-                st.markdown(f"""
-                    <div class="notes-box">
-                        <strong>💡 ملاحظات:</strong> {result.notes}
-                    </div>
-                """, unsafe_allow_html=True)
+                table_html = (
+                    '<div class="results-table-wrap">'
+                    '<table class="results-table">'
+                    '<thead><tr>'
+                    '<th>Ingredient</th>'
+                    '<th>Weight</th>'
+                    '<th>Calories (kcal)</th>'
+                    '<th>Protein</th>'
+                    '<th>Carbs</th>'
+                    '<th>Fat</th>'
+                    '</tr></thead>'
+                    f'<tbody>{rows_html}</tbody>'
+                    '</table>'
+                    '</div>'
+                )
+                st.markdown(table_html, unsafe_allow_html=True)
+
+                st.markdown(f'<div class="notes-box"><strong>💡 Notes:</strong> {result.notes}</div>', unsafe_allow_html=True)
 
             except Exception as e:
-                st.error(f"حصل خطأ: {e}")
+                st.error(f"An error occurred: {e}")
+                
