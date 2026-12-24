@@ -1,5 +1,7 @@
 # 📸 CalorieSnap — AI Nutrition & Calorie Analyzer
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://caloriesnap-ai.streamlit.app/)
+
 **CalorieSnap** is an intelligent meal analysis web application built with **Streamlit** and **Google Gemini Vision API**. It analyzes food photos, estimates macronutrients (Protein, Carbs, Fats) and calories based on **USDA** standard values, and returns structured, consistent results through a sleek, modern glassmorphism interface.
 
 ---
